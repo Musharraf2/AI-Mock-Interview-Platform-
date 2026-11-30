@@ -1,26 +1,29 @@
-import json
-import re
+import logging
 from typing import Dict, Any
 from langchain_core.messages import SystemMessage, HumanMessage
 from app.config import get_llm
+from app.utils.json_parser import parse_json_from_llm
 
-FOLLOWUP_PROMPT = """You are a Senior Technical Interviewer conducting an adaptive follow-up question.
+logger = logging.getLogger("ai_service.followup_agent")
+
+FOLLOWUP_PROMPT = """You are a Senior Technical Interviewer conducting a quick, focused follow-up probe.
 
 Target Role: {role}
 Original Question: "{question_text}"
-Candidate's Answer: "{candidate_response}"
-Evaluator Feedback / Missing Info: "{improvements}"
+Candidate's Response: "{candidate_response}"
+Evaluator Identified Gaps / Missing Concepts: "{improvements}"
 
-Your task:
-Formulate a concise, focused follow-up question probing the candidate deeper on the missing details or edge cases they didn't cover.
+Your Task:
+Formulate a single, sharp follow-up probe targeting the specific technical gap or edge case the candidate missed.
+Do not ask a generic question; anchor it directly to their previous statement and the missing detail.
 
 Reply ONLY with a raw JSON object matching this structure (no markdown fences, no extra text):
 {{
   "is_followup": true,
   "original_question_text": "{question_text}",
-  "followup_question_text": "<Your concise, probing follow-up question>",
-  "focus": "<Specific concept being probed>",
-  "hint": "<Optional helpful tip if candidate struggles>"
+  "followup_question_text": "<Your concise, direct follow-up question>",
+  "focus": "<The specific technical gap being probed>",
+  "hint": "<A concise hint if candidate struggles>"
 }}
 """
 
@@ -30,34 +33,34 @@ def generate_followup(
     candidate_response: str,
     improvements: str
 ) -> Dict[str, Any]:
-    llm = get_llm(temperature=0.5)
+    # Use ultra-fast Nemotron for instant follow-up response
+    llm = get_llm(agent_type="followup", temperature=0.4)
     
     prompt = FOLLOWUP_PROMPT.format(
         role=role,
         question_text=question_text,
         candidate_response=candidate_response,
-        improvements=improvements
+        improvements=improvements or "Edge case handling and performance under load"
     )
     
     try:
         response = llm.invoke([
-            SystemMessage(content="You are an expert technical interviewer probing candidate depth. Output raw JSON only."),
+            SystemMessage(content="You are an expert technical interviewer probing depth. Output valid raw JSON only."),
             HumanMessage(content=prompt)
         ])
         
-        content = response.content.strip()
-        content = re.sub(r"^```json\s*", "", content)
-        content = re.sub(r"^```\s*", "", content)
-        content = re.sub(r"\s*```$", "", content)
-        
-        return json.loads(content)
+        parsed = parse_json_from_llm(response.content)
+        parsed["is_followup"] = True
+        parsed["original_question_text"] = question_text
+        return parsed
+
     except Exception as e:
+        logger.error(f"Error generating follow-up: {e}")
         return {
             "is_followup": True,
             "original_question_text": question_text,
-            "followup_question_text": f"That makes sense. Can you elaborate further on how you would test or optimize this under heavy load?",
+            "followup_question_text": "Building on your previous answer, how would you test and optimize this behavior under high concurrent traffic?",
             "focus": "Performance & Scalability",
-            "hint": "Think about caching, database indices, or async processing.",
-            "fallback": True,
-            "error": str(e)
+            "hint": "Consider caching, database index tuning, and asynchronous processing.",
+            "fallback": True
         }
